@@ -4,18 +4,14 @@ import os
 from sqlmodel import Session
 from typing import Callable
 from backend.research.paper.repository import PaperRepository
-import asyncio
-import ipaddress
+
 import logging
-import socket
-from urllib.parse import urljoin, urlsplit
+
 from langgraph.graph import StateGraph, START, END
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 from collections.abc import Hashable
+from agents.research.extract_pdf import load_pdf_pages
 
-import httpx
-import pymupdf
-import pymupdf4llm
 import re
 
 logger = logging.getLogger(__name__)
@@ -30,58 +26,6 @@ HEADING_PATTERN = re.compile(
 
 
 ### HELPERS
-async def validate_pdf_url(url: str) -> None:
-    parsed = urlsplit(url)
-
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("Unsupported PDF URL scheme")
-
-    if not parsed.hostname or parsed.username or parsed.password:
-        raise ValueError("Invalid PDF URL")
-
-    hostname = parsed.hostname.rstrip(".").lower()
-
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise ValueError("Local PDF URLs are not allowed")
-
-    addresses = await asyncio.get_running_loop().getaddrinfo(
-        hostname,
-        parsed.port or (443 if parsed.scheme == "https" else 80),
-        type=socket.SOCK_STREAM,
-    )
-
-    if not addresses or any(
-        not ipaddress.ip_address(address[4][0]).is_global
-        for address in addresses
-    ):
-        raise ValueError("PDF URL resolves to a non-public address")
-
-
-def extract_pages(pdf_bytes: bytes) -> list[dict]:
-    pages = []
-
-    with pymupdf.open(
-        stream=pdf_bytes,
-        filetype="pdf",
-    ) as document:
-
-        if document.needs_pass:
-            raise ValueError("PDF requires a password")
-
-        chunks = pymupdf4llm.to_markdown(
-            document,
-            page_chunks=True,
-        )
-
-        for index, chunk in enumerate(chunks):
-            pages.append({
-                "page_number": index + 1,
-                "text": chunk["text"].strip(),
-            })
-
-    return pages
-
-
 
 class SummaryAgent(BaseAgent[PaperAnalysisState]):
     definition = AgentDefinition(
@@ -177,9 +121,9 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
             "content_source": "pdf",
             "extraction_ok": True
         }
-
+    
     async def extract_pdf(self, state: PaperAnalysisState) -> dict:
-        MAX_REDIRECTS = 2
+
         failure = {
             "pages": [],
             "extraction_ok": False,
@@ -190,61 +134,10 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
             return failure
 
         try:
-            url = state.pdf_url
-            pdf_bytes = None
-
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(20.0, connect=10.0),
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-
-                for _ in range(MAX_REDIRECTS + 1):
-                    await validate_pdf_url(url)
-
-                    async with client.stream("GET", url) as response:
-
-                        if response.is_redirect:
-                            location = response.headers.get("location")
-
-                            if not location:
-                                raise ValueError("Redirect has no location")
-
-                            url = urljoin(str(response.url), location)
-                            continue
-
-                        response.raise_for_status()
-
-                        content = bytearray()
-
-                        async for chunk in response.aiter_bytes():
-                            content.extend(chunk)
-
-                            if len(content) > MAX_PDF_BYTES:
-                                raise ValueError("PDF exceeds size limit")
-
-                        pdf_bytes = bytes(content)
-                        break
-
-            if pdf_bytes is None:
-                raise ValueError("Too many PDF redirects")
-
-            # Reject HTML pages and other non-PDF responses.
-            if b"%PDF-" not in pdf_bytes[:1024]:
-                raise ValueError("Downloaded content is not a PDF")
-
-            # Parsing is synchronous, so run it outside
-            # FastAPI's event loop.
-            pages = await asyncio.to_thread(
-                extract_pages,
-                pdf_bytes,
-            )
-
-            if not any(page["text"] for page in pages):
-                raise ValueError("PDF contains no extractable text")
+            pages = await load_pdf_pages(state.pdf_url)
 
             return {
-                "pages": pages,
+                "pages": [page.model_dump() for page in pages],
                 "extraction_ok": True,
                 "content_source": "pdf",
             }

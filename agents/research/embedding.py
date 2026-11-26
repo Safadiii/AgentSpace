@@ -12,9 +12,13 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
 
 
 class EmbeddingService:
+
+    MODEL_NAME = "BAAI/bge-small-en-v1.5"
+    DIMENSIONS = 384
+
     def __init__(self):
         self.model = HuggingFaceEmbeddings(
-            model_name = "BAAI/bge-small-en-v1.5",
+            model_name = self.MODEL_NAME,
             encode_kwargs = {"normalize_embeddings": True}
         )
 

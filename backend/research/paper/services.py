@@ -1,16 +1,21 @@
 from sqlmodel import Session, select
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Callable, Awaitable, List
 from fastapi import Depends
 from datetime import datetime, time,timedelta, timezone
-from backend.research.paper.repository import (PaperRepository, PaperAuthorRepository,
+from backend.research.paper.repository import (PaperRepository, PaperAuthorRepository, PaperChunkRepository, PaperChunkRecord, ChunkEmbeddingRepository,
                                             PaperTopicRepository, ResearchInterestRepository, RecommendationRunRepository,
                                             RecommendationItemRepository, PaperInteractionRepository)
 from storage.research.models import (Paper, PaperAnalysis, PaperAuthor, PaperTopic, ResearchInterest, utc_now, RecommendationItem, PaperExtractionCache,
-                                     InterestType, RecommendationMode, RecommendationRun, RecommendationStatus, PaperInteraction, PaperAction, UserProfile)
+                                     InterestType, RecommendationMode, RecommendationRun, RecommendationStatus, PaperInteraction, PaperAction, UserProfile,
+                                     ChunkEmbeddingRecord)
 from typing import List
 from backend.research.schemas import PaperCreate, PaperSummaryResponse, PaperStateRead, PaperCredibilityResponse, CredibilityReport, CredibilityEvidence
 from agents.research.summary_agent import SummaryAgent
-from agents.research.state import PaperAnalysisState, PaperSection
+from agents.research.state import PaperAnalysisState, PaperSection, PageText, PaperChunk
+from agents.research.embedding import EmbeddingService, RetrievalService
+from agents.research.extract_pdf import load_pdf_pages
+from agents.research.chunking import chunk_pages
+
 
 
 from fastapi import HTTPException
@@ -20,6 +25,8 @@ import logging
 import os
 import json
 import hashlib
+import asyncio
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -697,4 +704,258 @@ class PaperInteractionServices:
         )
 
 class IndexingService():
-    
+    def __init__(self, session: Session, embedding_service: EmbeddingService,
+                load_pages: Callable[[str], Awaitable[List[PageText]]] = load_pdf_pages):
+        self.session = session
+        self.embedding_service = embedding_service
+        self.load_pages = load_pdf_pages
+
+        self.paper_repository = PaperRepository(session)
+        self.chunk_repository = PaperChunkRepository(session)
+        self.embedding_repository = ChunkEmbeddingRepository(session)
+
+
+    async def index_paper(self, paper_id: int, force: bool = False, chunk_size: int = 100, overlap: int = 20) -> dict:
+        if paper_id <= 0:
+            raise ValueError("Paper ID cannot be negative or zero")
+
+        if chunk_size <= 0 or not 0 <= overlap < chunk_size:
+            raise ValueError("Invalid Chunk Config")
+
+        model_name = self.embedding_service.MODEL_NAME
+        dimensions = self.embedding_service.DIMENSIONS
+
+        try:
+            paper = self.paper_repository.get_by_id(paper_id)
+
+            if paper is None:
+                raise ValueError(f"Paper {paper_id} is not found")
+
+            if not paper.pdf_url:
+                raise ValueError("Paper doesn't have a valid pdf url")
+
+            
+            pages = await self.load_pages(paper.pdf_url)
+
+            if not pages or not any(p.text.strip() for p in pages):
+                raise ValueError("No extractable Paper Content")
+
+            chunks = await asyncio.to_thread(
+                chunk_pages,
+                paper_id,
+                pages,
+                chunk_size,
+                overlap
+            )
+
+            if not chunks:
+                raise ValueError("No chunks generated")
+
+            if not force:
+                existing_chunks = self.chunk_repository.get_by_paper_id(paper_id)
+
+                same_chunks = len(existing_chunks) == len(chunks) and all(old.chunk_index == new.chunk_index
+                                                                          and old.content == new.content
+                                                                          and old.page_start == new.page_start
+                                                                          and old.page_end == new.page_end
+                                                                          for old, new in zip(existing_chunks, chunks))
+                if same_chunks:
+                    chunk_ids = [chunk.id for chunk in existing_chunks if chunk.id is not None]
+
+                    existing_embeddings = self.embedding_repository.get_by_chunk_ids(chunk_ids, model_name)
+
+                    if (len(existing_embeddings) == len(chunks) and all(
+                        embedding.dimensions == dimensions
+                        and self._valid_vector(embedding.vector)
+                        for embedding in existing_embeddings)):
+                            return {                            
+                                "paper_id": paper_id,
+                                "chunk_count": len(chunks),
+                                "embedding_count": len(existing_embeddings),
+                                "model_name": model_name,
+                                "dimensions": dimensions,
+                                "cached": True,
+                            }
+                    
+            embeddings = await asyncio.to_thread(self.embedding_service.embed_chunks, chunks)
+
+            if len(embeddings) != len(chunks):
+                raise ValueError("Number of embeddings doesnt match chunks")
+
+            if not all(self._valid_vector(vector) for vector in embeddings):
+                raise ValueError("Invalid embedding vector generated")
+
+            self.chunk_repository.delete_by_paper_id(paper_id)
+
+            chunk_records = [
+                PaperChunkRecord(**chunk.model_dump())
+                for chunk in chunks
+            ]
+
+            self.chunk_repository.add_chunks(chunk_records)
+
+            embedding_records = []
+
+            for chunk_record, vector in zip(chunk_records, embeddings, strict=True):
+                if chunk_record.id is None:
+                    raise RuntimeError("CHunk ID was not generated")
+
+                embedding_records.append(
+                    ChunkEmbeddingRecord(
+                        chunk_id=chunk_record.id,
+                        model_name=model_name,
+                        dimensions=dimensions,
+                        vector=vector
+                    )
+                )
+
+            self.embedding_repository.add_embeddings(embedding_records)
+
+            self.session.commit()
+
+                    
+            logger.info(
+                "Indexed paper %s with %s chunks using %s",
+                paper_id,
+                len(chunk_records),
+                model_name,
+            )
+
+            return {
+                "paper_id": paper_id,
+                "chunk_count": len(chunk_records),
+                "embedding_count": len(embedding_records),
+                "model_name": model_name,
+                "dimensions": dimensions,
+                "cached": False,
+            }
+        except Exception:
+            self.session.rollback()
+
+
+            logger.exception(
+                "Failed to index paper %s",
+                paper_id,
+            )
+            raise
+
+    def _valid_vector(self, vector: list[float]) -> bool:
+        return (
+            isinstance(vector, list) and len(vector) == self.embedding_service.DIMENSIONS
+            and all(
+                isinstance(value, (int, float))
+                and math.isfinite(value)
+                for value in vector
+            )
+            and any(value != 0 for value in vector)
+        )
+
+class PaperRetrievalServices():
+    def __init__(self, session: Session, embedding_service: EmbeddingService):
+        self.session = session
+        self.embedding_service = embedding_service
+
+        self.paper_repository = PaperRepository(session)
+        self.chunk_repository = PaperChunkRepository(session)
+        self.embedding_repository = ChunkEmbeddingRepository(session)
+
+        self.retrieval = RetrievalService(embedding_service)
+
+    async def retrieve_paper_chunks(self, paper_id: int, question: str, top_k: int = 5) -> list[tuple[PaperChunk, float]]:
+
+        if paper_id <= 0:
+            raise ValueError("Paper ID must be positive")
+        if not question.strip():
+            raise ValueError("Question doesnt exist")
+
+        if top_k <= 0:
+            raise ValueError("Top K must be a positive integer")
+
+        paper = self.paper_repository.get_by_id(paper_id)
+
+        if paper is None:
+            raise ValueError(f"Paper {paper_id} is not found")
+
+        chunk_records = self.chunk_repository.get_by_paper_id(paper_id)
+
+        if not chunk_records:
+            raise ValueError(f"Paper {paper_id} has not been indexed")
+
+        chunk_ids = []
+
+        for chunk in chunk_records:
+            if chunk.id is None:
+                raise RuntimeError("Stored Chunk has no ID")
+            chunk_ids.append(chunk.id)
+
+        model_name = self.embedding_service.MODEL_NAME
+
+        embedding_records = self.embedding_repository.get_by_chunk_ids(chunk_ids, model_name)
+
+        embeddings_by_id = {embedding.chunk_id: embedding for embedding in embedding_records}
+
+        print("Model name:", model_name)
+        print("Chunk IDs:", chunk_ids)
+        print("Embedding keys:", list(embeddings_by_id.keys()))
+
+        missing_ids = set(chunk_ids) - set(embeddings_by_id.keys())
+
+        print("Missing IDs:", missing_ids)
+
+        if set(chunk_ids) != set(embeddings_by_id):
+            raise ValueError("Paper index is incomplete. Re-Index paper")
+
+        chunks: list[PaperChunk] = []
+        vectors: list[list[float]] = []
+
+        for record in chunk_records:
+            embedding = embeddings_by_id[record.id]
+
+            if not self._validate_embedding(embedding):
+                raise ValueError(f"Invalid embedding for chunk {record.id}")
+
+
+            chunk = PaperChunk(
+                paper_id=record.paper_id,
+                chunk_index=record.chunk_index,
+                content=record.content,
+                page_start=record.page_start,
+                page_end=record.page_end
+            )
+
+            chunks.append(chunk)
+            vectors.append(embedding.vector)
+
+        results = await asyncio.to_thread(
+            self.retrieval.retrieve_chunks,
+            question,
+            chunks,
+            vectors,
+            top_k
+        )
+
+
+        logger.info(
+            "Retrieved %s chunks for paper %s",
+            len(results),
+            paper_id,
+        )
+
+        return results
+
+    def _validate_embedding(self, embedding: ChunkEmbeddingRecord,) -> bool:
+        dimensions = self.embedding_service.DIMENSIONS
+
+        return (
+            embedding.dimensions == dimensions
+            and len(embedding.vector) == dimensions
+            and all(
+                isinstance(value, (int, float))
+                and math.isfinite(value)
+                for value in embedding.vector
+            )
+            and any(
+                value != 0
+                for value in embedding.vector
+            )
+        )
