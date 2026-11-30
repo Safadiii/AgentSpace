@@ -4,6 +4,29 @@ import '../css/agent-working.css'
 
 export type WorkingPhase = { text: string; pose?: AthenaPose; stage?: string }
 
+export const QA_PHASES: WorkingPhase[] = [
+  {
+    text: 'Preparing the question…',
+    pose: 0,
+    stage: 'KINDLING',
+  },
+  {
+    text: 'Searching paper evidence…',
+    pose: 1,
+    stage: 'ILLUMINATING',
+  },
+  {
+    text: 'Examining relevant passages…',
+    pose: 2,
+    stage: 'DISCERNING',
+  },
+  {
+    text: 'Preparing the answer…',
+    pose: 3,
+    stage: 'DISTILLING',
+  },
+]
+
 const POSE_STAGES: Record<AthenaPose, string> = {
   0: 'KINDLING',
   1: 'ILLUMINATING',

@@ -19,6 +19,8 @@ import type { PaperRead, PaperDetailedRead, ResearchRunResponse, PaperStateRead,
 import './css/research.css'
 import ResearchResultsModal from './components/research/ResearchResultsModal'
 import PaperFeedbackActions from './components/research/PaperFeedbackActions'
+import PaperQAForm from './components/research/PaperQAForm'
+import { evidenceIdFromHref, linkCitations, evidencePages } from './lib/evidence'
 import SummaryMarkdown, { InlineMarkdown } from './lib/SummaryMarkdown'
 import AgentWorking, { CREDIBILITY_PHASES, SUMMARY_PHASES } from './lib/AgentWorking'
 import type { PaperAction } from './api/researchApi'
@@ -114,46 +116,6 @@ function credibilitySections(report: CredibilityReport): SummarySection[] {
   return sections
 }
 
-// <evidence-helpers>
-// Citations are turned into links to this sentinel address at render time, so the shared markdown renderer
-// needs no changes; clicks on them are intercepted and show the cited excerpt instead of navigating.
-const EVIDENCE_HREF = 'https://evidence.invalid/'
-
-const evidenceHref = (id: string) => EVIDENCE_HREF + encodeURIComponent(id).replace(/[()]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-
-function evidenceIdFromHref(href: string | null | undefined): string | null {
-  if (!href || !href.startsWith(EVIDENCE_HREF)) return null
-  try { return decodeURIComponent(href.slice(EVIDENCE_HREF.length)) } catch { return null }
-}
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/**
- * Rewrites mentions of known source ids ("[S1]", "[S1, S2]", "(S3)", "S4") as markdown links to the evidence sentinel.
- * Bare ids are only linked when they look like labels (a letter and 2+ characters) so a source id like "1" can't
- * hijack ordinary numbers; the bracketed form works for any id.
- */
-function linkCitations(text: string, ids: string[]): string {
-  if (!text || ids.length === 0) return text
-  const sorted = [...new Set(ids)].sort((a, b) => b.length - a.length)
-  const anyId = sorted.map(escapeRegExp).join('|')
-  const bareIds = sorted.filter(id => id.length >= 2 && /[A-Za-z]/.test(id)).map(escapeRegExp).join('|')
-  const group = `\\[\\s*(?:[Ss]ources?:?\\s*)?((?:${anyId})(?:\\s*[,;]\\s*(?:${anyId}))*)\\s*\\](?!\\()`
-  const solo = bareIds ? `|(?<![\\w\\[/-])(${bareIds})(?![\\w\\]-])` : ''
-  const chip = (id: string) => `[${id.replace(/[[\]]/g, '')}](${evidenceHref(id)})`
-  const pattern = new RegExp(group + solo, 'g')
-  const link = (part: string) => part.replace(pattern, (_match, grouped: string | undefined, single: string | undefined) =>
-    single ? chip(single) : (grouped?.match(new RegExp(anyId, 'g')) ?? []).map(chip).join(' '))
-  // Odd indices are code spans/fences (captured by the split); leave those untouched.
-  return text.split(/(```[\s\S]*?```|`[^`\n]+`)/).map((part, i) => i % 2 === 1 ? part : link(part)).join('')
-}
-
-function evidencePages(e: { page_start: number | null; page_end: number | null }): string {
-  if (e.page_start == null) return ''
-  return e.page_end != null && e.page_end !== e.page_start ? `pp. ${e.page_start}–${e.page_end}` : `p. ${e.page_start}`
-}
-// </evidence-helpers>
-
 function summaryToText(sections: SummarySection[]): string {
   return sections.map(s => [s.title && `## ${s.title}`, s.body, ...s.items.map(i => `- ${i}`)].filter(Boolean).join('\n')).join('\n\n')
 }
@@ -246,7 +208,6 @@ export default function ResearchPage() {
   const [newCollectionName, setNewCollectionName] = useState('')
   const [action, setAction] = useState<ResearchAction | null>(null)
   const [draftCollection, setDraftCollection] = useState('')
-  const [question, setQuestion] = useState('')
   const [compareId, setCompareId] = useState('')
   const [notification, setNotification] = useState('')
   const [mobileLibrary, setMobileLibrary] = useState(false)
@@ -548,7 +509,6 @@ export default function ResearchPage() {
     if (!selected) return ''
     const link = selected.sourceUrl ?? 'No URL available'
     if (action === 'summarize') return `Summarize the research paper "${selected.title}" (${selected.authors}, ${selected.year}). Source: ${link}. Include the research question, method, key findings, limitations, and future directions. Cite the source where possible.`
-    if (action === 'ask') return `Regarding the paper "${selected.title}" (${link}): ${question.trim() || 'Explain its central contribution and how it works.'}`
     if (action === 'compare') return `Compare the research papers "${selected.title}" (${link}) and "${compared?.title ?? ''}" (${compared?.sourceUrl ?? 'No URL available'}). Contrast the problem, methods, findings, limitations, and practical implications.`
     return `Extract actionable research notes from "${selected.title}" (${link}). Organize them by problem, proposed method, evidence, contributions, limitations, and follow-up questions.`
   }
@@ -611,7 +571,6 @@ export default function ResearchPage() {
   }
   function chooseAction(next: ResearchAction) {
     if (selected) setDraftCollection(selected.collection)
-    setQuestion('')
     setCompareId(otherPapers[0]?.id ?? '')
     setAction(next)
     setActiveSource(null)
@@ -719,7 +678,7 @@ export default function ResearchPage() {
               <div className="research-section-title"><span className="research-section-index">01</span><h2>Abstract</h2></div>
               {selected.abstract ? <p className="research-abstract">{selected.abstract}</p> : <p className="research-abstract research-placeholder-copy">Abstract not provided by the saved-paper API. Abstracts from research-run results will appear here when available.</p>}
             </div>
-            <div className="research-source-footer"><span><BookText size={15}/> Paper information</span><button type="button" onClick={() => chooseAction('summarize')}>Ask the Research Agent <ArrowRight size={15}/></button></div>
+            <div className="research-source-footer"><span><BookText size={15}/> Paper information</span><button type="button" onClick={() => chooseAction('ask')}>Ask the Research Agent <ArrowRight size={15}/></button></div>
           </> : <div className="research-list-view">
             <div className="research-list-header">
               <h1>{viewTitle}</h1>
@@ -825,8 +784,27 @@ export default function ResearchPage() {
       </Dialog>
 
       <Dialog open={action !== null} onOpenChange={open => { if (!open) closeAction() }}>
-        <DialogContent className="research-dialog"><DialogHeader><DialogTitle>{action ? actionInfo[action].label : ''}</DialogTitle><DialogDescription>{action ? actionInfo[action].description : ''} {action !== 'collection' && action !== 'summarize' && action !== 'credibility' && 'This action has no corresponding backend endpoint yet. You can copy its instruction.'}</DialogDescription></DialogHeader>
-          {generated && selected ? <div className="research-action-form">
+        <DialogContent className="research-dialog" variant={action === 'ask' ? 'wide' : 'default'}>
+          <DialogHeader>
+            <DialogTitle>{action ? actionInfo[action].label : ''}</DialogTitle>
+            <DialogDescription>
+              {action ? actionInfo[action].description : ''}
+              {(action === 'compare' || action === 'notes') &&
+                ' This action has no corresponding backend endpoint yet. You can copy its instruction.'}
+            </DialogDescription>
+          </DialogHeader>
+          {action === 'ask' ? (
+            selected ? (
+              <PaperQAForm
+                key={selected.id}
+                paperId={Number(selected.id)}
+                title={selected.title}
+                pdfUrl={selected.sourceUrl}
+                onClose={closeAction}
+                onCopy={text => void copyText(text, 'Answer copied.')}
+              />
+            ) : null
+          ) : generated && selected ? <div className="research-action-form">
             <div className="research-summary-head">
               <span className="research-eyebrow">{generated.label} <span className="research-dot-separator">·</span> {selected.year}</span>
               <strong>{selected.title}</strong>
@@ -867,7 +845,6 @@ export default function ResearchPage() {
               <Button disabled={generated.loading || generated.sections.length === 0} onClick={() => void copyText(summaryToText(generated.sections), generated.copied)}><Copy size={15}/> {generated.copyLabel}</Button>
             </DialogFooter>
           </div> : action === 'collection' ? <div className="research-action-form"><label htmlFor="collection-name">Collection</label><Input id="collection-name" value={draftCollection} onChange={e => setDraftCollection(e.target.value)} placeholder="Collection name"/><div className="research-collection-suggestions">{collections.map(c => <button key={c} className={draftCollection === c ? 'is-active' : ''} type="button" onClick={() => setDraftCollection(c)}><Folder size={13}/>{c}</button>)}</div><DialogFooter><Button variant="ghost" onClick={() => setAction(null)}>Cancel</Button><Button onClick={saveCollection} disabled={!draftCollection.trim()}>Save to collection</Button></DialogFooter></div> : action ? <div className="research-action-form">
-            {action === 'ask' && <><label htmlFor="ask-question">Your question</label><textarea className="research-dialog-textarea" id="ask-question" rows={3} value={question} onChange={e => setQuestion(e.target.value)} placeholder="What assumptions does this method make?"/></>}
             {action === 'compare' && <><label htmlFor="compare-paper">Compare with</label><select id="compare-paper" className="research-dialog-select" value={compared?.id ?? ''} onChange={e => setCompareId(e.target.value)}>{otherPapers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</select></>}
             <div className="research-instruction-label">INSTRUCTION PREVIEW <span>Copy to use with Athena when connected</span></div><div className="research-instruction-preview">{actionPrompt()}</div>
             <DialogFooter><Button variant="ghost" onClick={() => setAction(null)}>Close</Button><Button disabled={action === 'compare' && !compared} onClick={() => void copyText(actionPrompt(), 'Agent instruction copied.') }><Copy size={15}/> Copy instruction</Button></DialogFooter>

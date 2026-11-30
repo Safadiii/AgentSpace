@@ -145,6 +145,36 @@ export interface PaperCredibilityResponse {
   credibility: CredibilityReport
 }
 
+export interface PaperQARequest {
+  question: string
+  top_k?: number
+}
+
+export interface PaperQAEvidence {
+  source_id: string
+  paper_id: number
+  chunk_index: number
+  content: string
+  page_start: number
+  page_end: number
+  similarity: number
+}
+
+export type CitationStatus =
+  | 'unverified'
+  | 'insufficient_evidence'
+  | 'source_matched'
+
+export interface PaperQAResponse {
+  paper_id: number
+  title: string | null
+  question: string
+  answer: string
+  verified_sources: PaperQAEvidence[]
+  citation_status: CitationStatus
+  citation_warnings: string[]
+}
+
 async function call<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     ...options,
@@ -191,4 +221,10 @@ export const researchApi = {
     }),
   generateCredibility: (paperId: number, signal?: AbortSignal) =>
     call<PaperCredibilityResponse>(`/papers/${paperId}/credibility`,{method: 'POST', signal,}),
+  askPaper: (paperId: number, body: PaperQARequest, signal?: AbortSignal) =>
+    call<PaperQAResponse>(`/papers/${paperId}/ask`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    })
 }

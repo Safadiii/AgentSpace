@@ -68,6 +68,7 @@ class PaperQAAgent(BaseAgent[PaperQAState]):
                 await indexing_service.index_paper(state.paper_id, force = False)
 
             chunks = await self._retrieve(state)
+
         return {
             "retrieved_chunks": chunks
         }
