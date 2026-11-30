@@ -129,5 +129,33 @@ class PaperChunk(BaseModel):
         return self
 
 
+class RetrievedEvidence(PaperChunk):
+    source_id: str = Field(pattern=r"^S[1-9]\d*$")
+    similarity: float = Field(ge=-1.0, le=1.0)
 
+CitationStatus = Literal["unverified", "insufficient_evidence", "source_matched"]
 
+class PaperQAState(AgentState):
+    paper_id: int = Field(ge=1)
+    question: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(ge=1, default=5, le=20)
+
+    title: str | None = None
+    pdf_url: str | None = None
+
+    retrieved_chunks: list[tuple[PaperChunk, float]] = Field(default_factory=list)
+    evidence: list[RetrievedEvidence] = Field(default_factory=list)
+    answer: str | None = None
+    verified_sources: list[RetrievedEvidence] = Field(default_factory=list)
+    citation_status: CitationStatus = "unverified"
+    citation_warnings: list[str] = Field(default_factory=list)
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def validate_question(cls, question: str) -> str:
+        if isinstance(question, str):
+            question = question.strip()
+
+            if not question:
+                raise ValueError("Question cannot be empty")
+        return question

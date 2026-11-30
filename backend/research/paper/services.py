@@ -850,6 +850,11 @@ class IndexingService():
             and any(value != 0 for value in vector)
         )
 
+
+class PaperIndexUnavailableError(ValueError):
+    """Raised when a paper's semantic index is missing or invalid."""
+    pass
+
 class PaperRetrievalServices():
     def __init__(self, session: Session, embedding_service: EmbeddingService):
         self.session = session
@@ -879,7 +884,7 @@ class PaperRetrievalServices():
         chunk_records = self.chunk_repository.get_by_paper_id(paper_id)
 
         if not chunk_records:
-            raise ValueError(f"Paper {paper_id} has not been indexed")
+            raise PaperIndexUnavailableError(f"Paper {paper_id} has not been indexed")
 
         chunk_ids = []
 
@@ -894,16 +899,8 @@ class PaperRetrievalServices():
 
         embeddings_by_id = {embedding.chunk_id: embedding for embedding in embedding_records}
 
-        print("Model name:", model_name)
-        print("Chunk IDs:", chunk_ids)
-        print("Embedding keys:", list(embeddings_by_id.keys()))
-
-        missing_ids = set(chunk_ids) - set(embeddings_by_id.keys())
-
-        print("Missing IDs:", missing_ids)
-
         if set(chunk_ids) != set(embeddings_by_id):
-            raise ValueError("Paper index is incomplete. Re-Index paper")
+            raise PaperIndexUnavailableError("Paper index is incomplete. Re-Index paper")
 
         chunks: list[PaperChunk] = []
         vectors: list[list[float]] = []
@@ -912,7 +909,7 @@ class PaperRetrievalServices():
             embedding = embeddings_by_id[record.id]
 
             if not self._validate_embedding(embedding):
-                raise ValueError(f"Invalid embedding for chunk {record.id}")
+                raise PaperIndexUnavailableError(f"Invalid embedding for chunk {record.id}")
 
 
             chunk = PaperChunk(
