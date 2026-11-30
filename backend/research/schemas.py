@@ -2,6 +2,7 @@ from datetime import date, datetime
 from typing import Any, Literal
 from sqlmodel import Field, SQLModel
 from storage.research.models import PaperAction
+from pydantic import field_validator
 
 
 class PaperAuthorCreate(SQLModel):
@@ -167,3 +168,49 @@ class PaperCredibilityResponse(SQLModel):
     paper_id: int
     title: str | None = None
     credibility: CredibilityReport
+
+class PaperQARequest(SQLModel):
+    question: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def validate_question(cls, question: str) -> str:
+        if isinstance(question, str):
+            question = question.strip()
+
+            if not question:
+                raise ValueError("Question cannot be empty")
+
+        return question
+
+class PaperQAEvidence(SQLModel):
+    source_id: str
+    paper_id: int
+    chunk_index: int
+    content: str
+
+    page_start: int
+    page_end: int
+
+    similarity: float
+
+class PaperQAResponse(SQLModel):
+    paper_id: int
+    title: str | None = None
+    question: str
+    answer: str
+
+    verified_sources: list[PaperQAEvidence] = Field(
+        default_factory=list
+    )
+
+    citation_status: Literal[
+        "unverified",
+        "insufficient_evidence",
+        "source_matched",
+    ] = "unverified"
+
+    citation_warnings: list[str] = Field(
+        default_factory=list
+    )

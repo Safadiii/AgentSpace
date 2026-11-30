@@ -1,11 +1,25 @@
-import { useId } from 'react'
+import { useId, type CSSProperties } from 'react'
 
 export type AthenaPose = 0 | 1 | 2 | 3
 
 type Point = [number, number]
+type Region = 'flame' | 'torch' | 'crown' | 'crest' | 'face' | 'robe'
+
+type MarkDot = {
+  cx: number
+  cy: number
+  region: Region
+  seed: number
+  wave: number
+}
+
+const VIEW_X = -44
+const VIEW_Y = -34
+const VIEW_W = 362
+const VIEW_H = 410
+const VIEW_RATIO = VIEW_W / VIEW_H
 
 /** Silhouette coordinates supplied for the Olympus Athena mark; normalized to [0, 1]. */
-const ATHENA_MARK_RATIO = 274 / 342
 const ATHENA_MARK_POLYS: Point[][] = [
   [[0.4489, 0.0], [0.4635, 0.0175], [0.5401, 0.038], [0.5912, 0.0819], [0.5657, 0.0906], [0.4927, 0.0673], [0.5073, 0.0819], [0.6168, 0.114], [0.6679, 0.117], [0.792, 0.2135], [0.9051, 0.2602], [0.8175, 0.3363], [0.7372, 0.4269], [0.7883, 0.5468], [0.9234, 0.3918], [0.9964, 0.2339], [0.9343, 0.1842], [0.8139, 0.1257], [0.5693, 0.0263]],
   [[0.2409, 0.0175], [0.2409, 0.0263], [0.2372, 0.0292], [0.2372, 0.038], [0.2336, 0.0409], [0.2336, 0.0497], [0.2299, 0.0526], [0.2299, 0.0614], [0.2263, 0.0643], [0.2263, 0.076], [0.2226, 0.0789], [0.2226, 0.0877], [0.219, 0.0906], [0.219, 0.0994], [0.2153, 0.1023], [0.2153, 0.114], [0.2117, 0.117], [0.2117, 0.1374], [0.2226, 0.1491], [0.2263, 0.1608], [0.2299, 0.1637], [0.2299, 0.1784], [0.2336, 0.1813], [0.2336, 0.193], [0.2372, 0.1959], [0.2372, 0.2076], [0.2409, 0.2135], [0.2409, 0.2076], [0.2445, 0.2047], [0.2445, 0.193], [0.2482, 0.1901], [0.2518, 0.1608], [0.2628, 0.1433], [0.2701, 0.1374], [0.2701, 0.1199], [0.2664, 0.117], [0.2664, 0.1053], [0.2628, 0.1023], [0.2628, 0.0906], [0.2591, 0.0877], [0.2591, 0.076], [0.2555, 0.0731], [0.2555, 0.0614], [0.2518, 0.0585], [0.2482, 0.0322], [0.2445, 0.0292], [0.2445, 0.0205]],
@@ -26,14 +40,18 @@ const ATHENA_MARK_POLYS: Point[][] = [
   [[0.5474, 0.8918], [0.5511, 0.8947], [0.5547, 0.9035], [0.5693, 0.9181], [0.5693, 0.9211], [0.5985, 0.9444], [0.5985, 0.9474], [0.6022, 0.9474], [0.6241, 0.9649], [0.6277, 0.9649], [0.6387, 0.9737], [0.6423, 0.9737], [0.6533, 0.9795], [0.6642, 0.9795], [0.6679, 0.9766], [0.6788, 0.9766], [0.6825, 0.9737], [0.6898, 0.9737], [0.6934, 0.9708], [0.7007, 0.9708], [0.7044, 0.9678], [0.7117, 0.9678], [0.7153, 0.9649], [0.7263, 0.9649], [0.7226, 0.9649], [0.719, 0.962], [0.7117, 0.962], [0.708, 0.9591], [0.7007, 0.9591], [0.6971, 0.9561], [0.6898, 0.9561], [0.6861, 0.9532], [0.6788, 0.9532], [0.646, 0.9386], [0.6387, 0.9386], [0.6314, 0.9327], [0.6131, 0.9269], [0.6058, 0.9211], [0.6022, 0.9211], [0.5949, 0.9152], [0.5912, 0.9152], [0.5839, 0.9094], [0.5803, 0.9094], [0.573, 0.9035], [0.5693, 0.9035], [0.562, 0.8977], [0.5584, 0.8977], [0.5511, 0.8918]],
 ]
 
+/** Maps each polygon index above to its anatomical region for pose-driven lighting. */
+const POLY_REGIONS: Region[] = [
+  'crest', 'flame', 'flame', 'flame', 'crown', 'crown', 'face', 'crown',
+  'torch', 'torch', 'face', 'robe', 'robe', 'robe', 'torch', 'robe', 'robe',
+]
+
 const ATHENA_MARK_HOLES: Point[][] = [
   [[0.4891, 0.2749], [0.5, 0.2661], [0.5036, 0.2661], [0.5073, 0.2632], [0.5109, 0.2632], [0.5182, 0.2573], [0.5255, 0.2573], [0.5292, 0.2544], [0.5401, 0.2544], [0.5438, 0.2515], [0.5657, 0.2515], [0.5693, 0.2544], [0.5766, 0.2544], [0.5912, 0.2661], [0.5912, 0.2895], [0.5876, 0.2924], [0.5766, 0.2924], [0.573, 0.2895], [0.5584, 0.2895], [0.5511, 0.2953], [0.5511, 0.2982], [0.5438, 0.3041], [0.5365, 0.2982], [0.5328, 0.2982], [0.5292, 0.2953], [0.5255, 0.2953], [0.5182, 0.2895], [0.5146, 0.2895], [0.5109, 0.2865], [0.5073, 0.2865], [0.5, 0.2807], [0.4964, 0.2807]],
 ]
 
-/**
- * Sample the polygons on a regular dot lattice at module initialization.
- * Explicit circles, rather than SVG masks, give consistent results in all browsers.
- */
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
+
 function insidePolygon(x: number, y: number, polygon: Point[]): boolean {
   let inside = false
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -46,45 +64,182 @@ function insidePolygon(x: number, y: number, polygon: Point[]): boolean {
   return inside
 }
 
-const MARK_DOTS: Point[] = (() => {
-  const dots: Point[] = []
-  const pitch = 9.6
+function regionWave(region: Region, nx: number, ny: number): number {
+  switch (region) {
+    case 'torch': return clamp01((0.65 - ny) / 0.42)          // climbs upward from hand to sconce
+    case 'flame': return clamp01((0.22 - ny) / 0.21)          // core to flame tips
+    case 'crown': return clamp01((nx - 0.33) / 0.26)          // sweeps across the diadem
+    case 'crest': return clamp01((nx - 0.44) / 0.56)          // flows back along the crest
+    case 'robe': return clamp01((ny - 0.44) * 0.72 + nx * 0.28) // cascades diagonally down drapery
+    case 'face': return clamp01(ny)
+  }
+}
+
+const MARK_DOTS: MarkDot[] = (() => {
+  const dots: MarkDot[] = []
+  const pitch = 8.4
+  let index = 0
   for (let y = pitch / 2; y < 342; y += pitch) {
     for (let x = pitch / 2; x < 274; x += pitch) {
       const nx = x / 274
       const ny = y / 342
-      if (ATHENA_MARK_POLYS.some(poly => insidePolygon(nx, ny, poly)) &&
-          !ATHENA_MARK_HOLES.some(poly => insidePolygon(nx, ny, poly))) {
-        dots.push([x, y])
-      }
+      if (ATHENA_MARK_HOLES.some(hole => insidePolygon(nx, ny, hole))) continue
+      const polyIdx = ATHENA_MARK_POLYS.findIndex(poly => insidePolygon(nx, ny, poly))
+      if (polyIdx === -1) continue
+      const region = POLY_REGIONS[polyIdx]
+      dots.push({
+        cx: x,
+        cy: y,
+        region,
+        seed: (index * 0.61803398875) % 1,
+        wave: regionWave(region, nx, ny),
+      })
+      index++
     }
   }
   return dots
 })()
 
-/** Small borderless dot-matrix ATHENA mark with an understated moving gold accent. */
-export default function AthenaScene({ pose, size = 36 }: { pose: AthenaPose; size?: number }) {
-  const clipId = useId().replace(/:/g, '')
+/** Outer celestial astrolabe ring: broken dot-matrix arcs echoing Olympus navigation motifs. */
+const OUTER_HALO = Array.from({ length: 40 }, (_, i) => {
+  const angle = (i / 40) * Math.PI * 2
+  const gap = i % 10 === 0 || i % 10 === 9
+  const cardinal = i % 10 === 5
+  return { x: Math.cos(angle) * 168, y: Math.sin(angle) * 168, gap, cardinal }
+}).filter(d => !d.gap)
+
+/** Inner counter-rotating insight arc, awakened during illumination and scrutiny. */
+const INNER_ARC = Array.from({ length: 18 }, (_, i) => {
+  const angle = -Math.PI * 0.78 + (i / 17) * Math.PI * 1.15
+  return { x: Math.cos(angle) * 138, y: Math.sin(angle) * 138 }
+})
+
+/** Exact diadem star points from dotField.ts drawAthenaLiving, scaled to 274x342. */
+const CROWN_GLINTS = [
+  { x: 0.392 * 274, y: 0.171 * 342, delay: '0s' },
+  { x: 0.488 * 274, y: 0.145 * 342, delay: '0.45s' },
+  { x: 0.577 * 274, y: 0.17 * 342, delay: '0.9s' },
+] as const
+
+/** Deterministic embers rising from the three torch flame tongues. */
+const TORCH_EMBERS = [
+  { x: 42, y: 28, r: 2.1, delay: '0s', dur: '2.1s' },
+  { x: 54, y: 16, r: 2.4, delay: '0.35s', dur: '2.4s' },
+  { x: 65, y: 10, r: 2.6, delay: '0.7s', dur: '1.9s' },
+  { x: 76, y: 18, r: 2.2, delay: '1.05s', dur: '2.3s' },
+  { x: 87, y: 29, r: 2.0, delay: '1.4s', dur: '2.2s' },
+  { x: 59, y: 22, r: 1.9, delay: '1.75s', dur: '2.5s' },
+] as const
+
+type AthenaSceneProps = {
+  pose: AthenaPose
+  size?: number
+  /** Hides the outer celestial ring for compact inline placements (e.g. status banners). */
+  compact?: boolean
+}
+
+/** Mythical dot-matrix Athena emblem with pose-driven torch fire, diadem glints, and robe shimmer. */
+export default function AthenaScene({ pose, size = 68, compact = false }: AthenaSceneProps) {
+  const uid = useId().replace(/:/g, '')
+
   return (
     <svg
-      className="aw-scene"
-      width={size * ATHENA_MARK_RATIO}
+      className={compact ? 'aw-scene aw-scene--compact' : 'aw-scene'}
+      width={Math.round(size * VIEW_RATIO)}
       height={size}
-      viewBox="0 0 274 342"
+      viewBox={`${VIEW_X} ${VIEW_Y} ${VIEW_W} ${VIEW_H}`}
       data-pose={pose}
       aria-hidden="true"
       focusable="false"
     >
       <defs>
-        <clipPath id={`${clipId}-sweep`}>
-          <rect className="aw-mark-sweep" x="-90" y="0" width="90" height="342" />
-        </clipPath>
+        <radialGradient id={`${uid}-torch`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fff4cd" stopOpacity="0.58" />
+          <stop offset="48%" stopColor="#ff954d" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#ff954d" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}-crown`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fff2c0" stopOpacity="0.46" />
+          <stop offset="55%" stopColor="#e4be72" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#e4be72" stopOpacity="0" />
+        </radialGradient>
       </defs>
-      <g className="aw-mark-dots">
-        {MARK_DOTS.map(([cx, cy], i) => <circle key={i} cx={cx} cy={cy} r="3.35" />)}
+
+      {/* Soft sacred light pools behind the dot matrix */}
+      <circle className="aw-aura aw-aura--torch" cx="65" cy="40" r="76" fill={`url(#${uid}-torch)`} />
+      <circle className="aw-aura aw-aura--crown" cx="136" cy="60" r="64" fill={`url(#${uid}-crown)`} />
+
+      {/* Rotating dot-matrix astrolabe rings */}
+      {!compact && (
+        <g transform="translate(137 171)">
+          <g className="aw-halo-outer">
+            {OUTER_HALO.map((d, i) => (
+              <circle
+                key={i}
+                className={d.cardinal ? 'aw-halo-dot aw-halo-dot--star' : 'aw-halo-dot'}
+                cx={d.x}
+                cy={d.y}
+                r={d.cardinal ? 2.6 : 1.7}
+              />
+            ))}
+          </g>
+          <g className="aw-halo-inner">
+            {INNER_ARC.map((d, i) => (
+              <circle key={i} className="aw-halo-arc-dot" cx={d.x} cy={d.y} r="1.55" />
+            ))}
+          </g>
+        </g>
+      )}
+
+      {/* Rising torch embers */}
+      <g className="aw-embers">
+        {TORCH_EMBERS.map((e, i) => (
+          <g key={i} transform={`translate(${e.x} ${e.y})`}>
+            <circle
+              className="aw-ember"
+              cx="0"
+              cy="0"
+              r={e.r}
+              style={{ '--ed': e.delay, '--et': e.dur } as CSSProperties}
+            />
+          </g>
+        ))}
       </g>
-      <g className="aw-mark-gold" clipPath={`url(#${clipId}-sweep)`}>
-        {MARK_DOTS.map(([cx, cy], i) => <circle key={i} cx={cx} cy={cy} r="3.35" />)}
+
+      {/* Single-pass anatomical dot matrix */}
+      <g className="aw-dots">
+        {MARK_DOTS.map((d, i) => (
+          <circle
+            key={i}
+            className={`aw-dot aw-dot--${d.region}`}
+            cx={d.cx}
+            cy={d.cy}
+            r="2.9"
+            style={{
+              '--s': d.seed.toFixed(3),
+              '--w': d.wave.toFixed(3),
+            } as CSSProperties}
+          />
+        ))}
+      </g>
+
+      {/* Owl-eyed insight glint inside the eye cutout (Glaukopis) */}
+      <g className="aw-eye" transform="translate(148 94.5)">
+        <circle className="aw-eye-ring" cx="0" cy="0" r="6.5" />
+        <circle className="aw-eye-core" cx="0" cy="0" r="2.7" />
+      </g>
+
+      {/* Three diadem star-glints matching dotField.ts */}
+      <g className="aw-glints">
+        {CROWN_GLINTS.map((g, i) => (
+          <g key={i} transform={`translate(${g.x} ${g.y})`}>
+            <path
+              className="aw-glint"
+              d="M0 -8.5 L1.9 -1.9 L8.5 0 L1.9 1.9 L0 8.5 L-1.9 1.9 L-8.5 0 L-1.9 -1.9 Z"
+              style={{ '--gd': g.delay } as CSSProperties}
+            />
+          </g>
+        ))}
       </g>
     </svg>
   )

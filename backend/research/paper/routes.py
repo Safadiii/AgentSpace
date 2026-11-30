@@ -1,7 +1,10 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Path
 from sqlmodel import Session
 from backend.init import engine
+from backend.research.schemas import PaperQAResponse, PaperQARequest
+from backend.research.paper.qa_service import get_qa_service, PaperQAServices
+
 
 from storage.research.models import Paper
 from backend.init import get_session
@@ -23,6 +26,7 @@ paper_router = APIRouter(
 )
 
 DBSession = Annotated[Session, Depends(get_session)]
+QAService = Annotated[PaperQAServices, Depends(get_qa_service)]
 
 @paper_router.get("/papers", response_model=List[PaperRead])
 def get_papers(
@@ -139,3 +143,18 @@ async def generate_summary(paper_id: int, session: DBSession, force: bool = Fals
 async def generate_credibility(paper_id: int, session: DBSession, force: bool = False):
     service = PaperServices(session)
     return await service.generate_credibility(paper_id, force=force)
+
+
+@paper_router.post(
+    "/papers/{paper_id}/ask",
+    response_model=PaperQAResponse,
+)
+async def ask_paper(paper_id: Annotated[int, Path(ge=1)], body: PaperQARequest, service: QAService):
+    try:
+        return await service.ask_paper(paper_id=paper_id, question=body.question, top_k=body.top_k)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("QA Generation failed for paper %s", paper_id)
+
+        raise HTTPException(status_code=500, detail="Failed to answer the paper question") from e
