@@ -1,8 +1,8 @@
 from core.base_agent import BaseAgent, AgentDefinition
-from agents.research.state import PaperAnalysisState, PaperSection, PaperEvidence
+from agents.research.state import PaperAnalysisState, PaperSection, PaperEvidence, PageText
 import os
 from sqlmodel import Session
-from typing import Callable
+from typing import Awaitable, Callable
 from backend.research.paper.repository import PaperRepository
 
 import logging
@@ -10,15 +10,11 @@ import logging
 from langgraph.graph import StateGraph, START, END
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 from collections.abc import Hashable
-from agents.research.extract_pdf import load_pdf_pages
+from agents.research.extract_pdf import load_pdf_pages, PDFUnavailableError
 
 import re
 
 logger = logging.getLogger(__name__)
-
-MAX_PDF_BYTES = 15 * 1024 * 1024
-MAX_REDIRECTS = 5
-
 
 HEADING_PATTERN = re.compile(
     r"^\s{0,3}#{1,6}\s+(.+?)\s*$"
@@ -39,8 +35,15 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
 
     state_schema = PaperAnalysisState
 
-    def __init__(self, session_factory: Callable[[], Session], llm: ChatNVIDIA | None = None):
+    def __init__(
+        self,
+        session_factory: Callable[[], Session],
+        llm: ChatNVIDIA | None = None,
+        *,
+        load_pages: Callable[[int, str | None], Awaitable[list[PageText]]] | None = None,
+    ):
         self.session_factory = session_factory
+        self.load_pages = load_pages
         self.llm = llm or ChatNVIDIA(
             model=os.environ["NVIDIA_MODEL"],
             temperature=0.2,
@@ -75,28 +78,28 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
             if paper is None:
                 raise ValueError(f"Paper with ID {state.paper_id} not found")
 
-        return {
-                "title": paper.title,
-                "abstract": paper.abstract,
-                "pdf_url": paper.pdf_url,
-                "metadata": {
-                    "openalex_id": paper.openalex_id,
-                    "doi": paper.doi,
-                    "publication_year": paper.publication_year,
-                    "publication_date": (
-                        paper.publication_date.isoformat()
-                        if paper.publication_date else None
-                    ),
-                    "venue": paper.venue,
-                    "cited_by_count": paper.cited_by_count,
-                    "is_open_access": paper.is_open_access,
-                    "oa_url": paper.oa_url,
-                    "landing_page_url": paper.landing_page_url,
-                    "source_metadata": dict(
-                        paper.source_metadata or {}
-                    ),
-                },
-        }
+            return {
+                    "title": paper.title,
+                    "abstract": paper.abstract,
+                    "pdf_url": paper.pdf_url,
+                    "metadata": {
+                        "openalex_id": paper.openalex_id,
+                        "doi": paper.doi,
+                        "publication_year": paper.publication_year,
+                        "publication_date": (
+                            paper.publication_date.isoformat()
+                            if paper.publication_date else None
+                        ),
+                        "venue": paper.venue,
+                        "cited_by_count": paper.cited_by_count,
+                        "is_open_access": paper.is_open_access,
+                        "oa_url": paper.oa_url,
+                        "landing_page_url": paper.landing_page_url,
+                        "source_metadata": dict(
+                            paper.source_metadata or {}
+                        ),
+                    },
+            }
 
     def use_abstract(self, state: PaperAnalysisState) -> dict:
         if not state.abstract or not state.abstract.strip():
@@ -130,11 +133,14 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
             "content_source": None,
         }
 
-        if not state.pdf_url:
-            return failure
-
         try:
-            pages = await load_pdf_pages(state.pdf_url)
+            if self.load_pages is None:
+                pages = await load_pdf_pages(state.pdf_url)
+            else:
+                pages = await self.load_pages(state.paper_id, state.pdf_url)
+
+            if not pages or not any(page.text.strip() for page in pages):
+                raise PDFUnavailableError("No usable PDF content")
 
             return {
                 "pages": [page.model_dump() for page in pages],
@@ -142,17 +148,25 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
                 "content_source": "pdf",
             }
 
-        except Exception as exc:
+        except PDFUnavailableError as exc:
             logger.warning(
                 "PDF extraction failed for paper %s: %s",
                 state.paper_id,
-                type(exc).__name__,
+                exc,
             )
 
             return failure
 
 
     def index_sections(self, state: PaperAnalysisState) -> dict:
+        if state.content_source == "abstract":
+            return {"sections": [PaperSection(
+                heading="Abstract",
+                text=(state.abstract or "").strip(),
+                page_start=None,
+                page_end=None,
+            )]}
+
         sections = []
 
         current_heading = None
@@ -254,15 +268,22 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
             if heading.startswith(excluded_prefixes):
                 continue
 
+            available_sections.append(section)
+
             if any(keyword in heading for keyword in relevant_keywords):
                 selected_sections.append(section)
         if not selected_sections:
             selected_sections = available_sections
 
-        if not selected_sections and state.abstract:
-            selected_sections = [
-                PaperSection(heading="Abstract", text=state.abstract, page_start=None, page_end=None)
-            ]
+        if not selected_sections and state.abstract and state.abstract.strip():
+            return {
+                "active_context": [PaperSection(
+                    heading="Abstract", text=state.abstract.strip(),
+                    page_start=None, page_end=None,
+                )],
+                "content_source": "abstract",
+                "extraction_ok": False,
+            }
 
         if not selected_sections:
             raise ValueError(f"No summarizable content for paper {state.paper_id}")
@@ -390,38 +411,38 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
 
             passages_by_section.append((section_index, section, [p for _, p in ranked[:2]]))
 
-            evidence = []
+        evidence = []
 
-            for round_index in range(2):
-                for section_index, section, passages in (passages_by_section):
-                    if len(evidence) >= max_items:
-                        break
-                    if round_index >= len(passages):
-                        continue
+        for round_index in range(2):
+            for section_index, section, passages in (passages_by_section):
+                if len(evidence) >= max_items:
+                    break
+                if round_index >= len(passages):
+                    continue
 
-                    passage = passages[round_index]
-                    if len(passage) > max_excerpt_chars:
-                        lowered = passage.lower()
+                passage = passages[round_index]
+                if len(passage) > max_excerpt_chars:
+                    lowered = passage.lower()
 
-                        positions = [lowered.find(term) for term in evidence_terms if term in lowered]
+                    positions = [lowered.find(term) for term in evidence_terms if term in lowered]
 
-                        position = (min(positions) if positions else 0)
+                    position = (min(positions) if positions else 0)
 
-                        start = max(0, position - 120)
+                    start = max(0, position - 120)
 
-                        excerpt = passage[start:start + max_excerpt_chars].strip()
-                    else:
-                        excerpt = passage
+                    excerpt = passage[start:start + max_excerpt_chars].strip()
+                else:
+                    excerpt = passage
 
-                    if not excerpt: 
-                        continue
+                if not excerpt: 
+                    continue
 
-                    evidence.append(PaperEvidence(source_id=f"S{len(evidence) + 1}",
-                                                  section_index=section_index,
-                                                  heading=section.heading,
-                                                  excerpt=excerpt,
-                                                  page_start=(section.page_start if state.content_source == "pdf" else None),
-                                                  page_end=(section.page_end if state.content_source == "pdf" else None)))
+                evidence.append(PaperEvidence(source_id=f"S{len(evidence) + 1}",
+                                              section_index=section_index,
+                                              heading=section.heading,
+                                              excerpt=excerpt,
+                                              page_start=(section.page_start if state.content_source == "pdf" else None),
+                                              page_end=(section.page_end if state.content_source == "pdf" else None)))
         if not evidence:
             raise ValueError("No usable evidence found")
 
@@ -493,6 +514,9 @@ class SummaryAgent(BaseAgent[PaperAnalysisState]):
 
             if any(keyword in heading for keyword in relevant_keywords):
                 selected_sections.append(section)
+        if not selected_sections:
+            selected_sections = available_sections
+
         if not selected_sections:
             raise ValueError("No credibility context found for this paper")
 

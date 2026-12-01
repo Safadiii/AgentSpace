@@ -13,6 +13,9 @@ from agents.research.state import PageText
 MAX_PDF_BYTES = 15 * 1024 * 1024
 MAX_REDIRECTS = 2
 
+class PDFUnavailableError(RuntimeError):
+    pass
+
 
 async def validate_pdf_url(url: str) -> None:
     parsed = urlsplit(url)
@@ -68,7 +71,7 @@ def extract_pages(pdf_bytes: bytes) -> list[PageText]:
     return pages
 
 
-async def load_pdf_pages(pdf_url: str) -> list[PageText]:
+async def _load_pdf_pages(pdf_url: str) -> list[PageText]:
 
     if not pdf_url:
         raise ValueError("No PDF URL provided")
@@ -125,3 +128,19 @@ async def load_pdf_pages(pdf_url: str) -> list[PageText]:
         raise ValueError("PDF contains no extractable text")
 
     return pages
+
+
+async def load_pdf_pages(pdf_url: str | None) -> list[PageText]:
+    if not pdf_url:
+        raise PDFUnavailableError("Paper has no PDF URL")
+
+    try:
+        return await _load_pdf_pages(pdf_url)
+
+    except httpx.HTTPStatusError as exc:
+        raise PDFUnavailableError(f"PDF source returned HTTP "
+            f"{exc.response.status_code}"
+        ) from exc
+
+    except (ValueError, OSError, pymupdf.FileDataError) as exc:
+        raise PDFUnavailableError(f"Unable to obtain usable PDF Content: {exc}") from exc

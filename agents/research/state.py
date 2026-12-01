@@ -129,9 +129,35 @@ class PaperChunk(BaseModel):
         return self
 
 
-class RetrievedEvidence(PaperChunk):
+class RetrievedEvidence(BaseModel):
+    paper_id: int = Field(ge=1)
     source_id: str = Field(pattern=r"^S[1-9]\d*$")
-    similarity: float = Field(ge=-1.0, le=1.0)
+    content: str = Field(min_length=1)
+
+    chunk_index: int | None = Field(default=None, ge=0)
+    page_start: int | None = Field(default=None, ge=1)
+    page_end: int | None = Field(default=None, ge=1)
+
+    similarity: float | None = Field(
+        default=None,
+        ge=-1.0,
+        le=1.0,
+        allow_inf_nan=False,
+    )
+
+    @model_validator(mode="after")
+    def validate_page_range(self) -> Self:
+        if (self.page_start is None) != (self.page_end is None):
+            raise ValueError("Both page numbers must be provided")
+
+        if (
+            self.page_start is not None
+            and self.page_end is not None
+            and self.page_start > self.page_end
+        ):
+            raise ValueError("Invalid page range")
+
+        return self
 
 CitationStatus = Literal["unverified", "insufficient_evidence", "source_matched"]
 
@@ -142,6 +168,8 @@ class PaperQAState(AgentState):
 
     title: str | None = None
     pdf_url: str | None = None
+    abstract: str | None = None
+    content_source: Literal["pdf", "abstract"] | None = None
 
     retrieved_chunks: list[tuple[PaperChunk, float]] = Field(default_factory=list)
     evidence: list[RetrievedEvidence] = Field(default_factory=list)

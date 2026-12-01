@@ -61,15 +61,16 @@ class PaperQAServices:
             title=result.title,
             question=result.question,
             answer=result.answer,
+            content_source=result.content_source,
             verified_sources=sources,
             citation_status=result.citation_status,
-            citation_warnings=result.citation_warnings
+            citation_warnings=result.citation_warnings,
         )
 
 _qa_service: PaperQAServices | None = None
 _initialization_lock = Lock()
 
-
+#Singleton
 def get_qa_service() -> PaperQAServices:
 
     global _qa_service

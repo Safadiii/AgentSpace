@@ -1,6 +1,7 @@
 from core.base_agent import BaseAgent, AgentDefinition
 from agents.research.state import PaperQAState, PaperChunk, RetrievedEvidence
 from agents.research.embedding import EmbeddingService
+from agents.research.extract_pdf import PDFUnavailableError
 from typing import Callable
 from sqlmodel import Session
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
@@ -11,6 +12,10 @@ from langgraph.graph import StateGraph, START, END
 import json
 import os
 import re
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 
@@ -49,7 +54,8 @@ class PaperQAAgent(BaseAgent[PaperQAState]):
             
             return {
                 "title": paper.title,
-                "pdf_url": paper.pdf_url
+                "pdf_url": paper.pdf_url,
+                "abstract": paper.abstract
             }
     async def _retrieve(self, state: PaperQAState) -> list[tuple[PaperChunk, float]]:
         with self.session_factory() as session:
@@ -60,20 +66,58 @@ class PaperQAAgent(BaseAgent[PaperQAState]):
             return chunks
     async def retrieve_context(self, state: PaperQAState) -> dict:
         try:
-            chunks = await self._retrieve(state)
-        except PaperIndexUnavailableError:
-            with self.session_factory() as session:
-                indexing_service = IndexingService(session, self.embedding_service)
+            try:
+                chunks = await self._retrieve(state)
+            except PaperIndexUnavailableError:
+                with self.session_factory() as session:
+                    indexing_service = IndexingService(
+                        session,
+                        self.embedding_service,
+                    )
+                    await indexing_service.index_paper(
+                        state.paper_id,
+                        force=False,
+                    )
 
-                await indexing_service.index_paper(state.paper_id, force = False)
+                chunks = await self._retrieve(state)
 
-            chunks = await self._retrieve(state)
+            return {
+                "retrieved_chunks": chunks,
+                "content_source": "pdf",
+            }
 
-        return {
-            "retrieved_chunks": chunks
-        }
+        except PDFUnavailableError as exc:
+            logger.warning(
+                "Full text unavailable for paper %s: %s",
+                state.paper_id,
+                exc,
+            )
+            if state.abstract and state.abstract.strip():
+                return {
+                    "retrieved_chunks": [],
+                    "content_source": "abstract",
+                }
+            return {
+                "retrieved_chunks": [],
+                "content_source": None,
+            }
 
     def prepare_evidence(self, state: PaperQAState) -> dict:
+        if state.content_source == "abstract":
+            abstract = (state.abstract or "").strip()
+
+            if not abstract:
+                return {
+                    "evidence": []
+                }
+
+            return {
+                "evidence": [
+                    RetrievedEvidence(paper_id=state.paper_id,
+                                      source_id="S1",
+                                      content=abstract,)
+                ]
+            }
         evidence: list[RetrievedEvidence] = []
 
         for rank, (chunk, score) in enumerate(state.retrieved_chunks, start=1):
@@ -134,6 +178,7 @@ class PaperQAAgent(BaseAgent[PaperQAState]):
             {
                 "paper_title": state.title,
                 "question": state.question,
+                "content_source": state.content_source,
                 "retrieved_evidence": context
             },
             ensure_ascii=False,
@@ -153,17 +198,33 @@ class PaperQAAgent(BaseAgent[PaperQAState]):
         return {"answer": answer.strip()}
 
     def verify_citations(self, state: PaperQAState) -> dict:
-        if not state.evidence or not state.answer.strip():
+        if not state.answer or not state.answer.strip():
             raise ValueError("No generated answer to verify")
 
         answer = state.answer.strip()
 
         if answer == INSUFFICIENT_EVIDENCE:
+
+            if state.content_source is None:
+                message = (
+                    "The full paper could not be accessed "
+                    "and no abstract is available."
+                )
+
+            elif state.content_source == "abstract":
+                message = (
+                    "The available abstract does not contain "
+                    "enough information to answer this question."
+                )
+
+            else:
+                message = (
+                    "The retrieved paper evidence is insufficient "
+                    "to answer this question."
+                )
+
             return {
-                "answer": (
-                "The retrieved paper evidence is insufficient "
-                "to answer this question."
-                ),
+                "answer": message,
                 "verified_sources": [],
                 "citation_status": "insufficient_evidence",
                 "citation_warnings": [],

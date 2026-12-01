@@ -153,11 +153,11 @@ export interface PaperQARequest {
 export interface PaperQAEvidence {
   source_id: string
   paper_id: number
-  chunk_index: number
   content: string
-  page_start: number
-  page_end: number
-  similarity: number
+  chunk_index: number | null
+  page_start: number | null
+  page_end: number | null
+  similarity: number | null
 }
 
 export type CitationStatus =

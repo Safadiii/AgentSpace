@@ -5,7 +5,7 @@ from datetime import datetime, time,timedelta, timezone
 from backend.research.paper.repository import (PaperRepository, PaperAuthorRepository, PaperChunkRepository, PaperChunkRecord, ChunkEmbeddingRepository,
                                             PaperTopicRepository, ResearchInterestRepository, RecommendationRunRepository,
                                             RecommendationItemRepository, PaperInteractionRepository)
-from storage.research.models import (Paper, PaperAnalysis, PaperAuthor, PaperTopic, ResearchInterest, utc_now, RecommendationItem, PaperExtractionCache,
+from storage.research.models import (Paper, PaperAnalysis, PaperAuthor, PaperTopic, ResearchInterest, utc_now, RecommendationItem,
                                      InterestType, RecommendationMode, RecommendationRun, RecommendationStatus, PaperInteraction, PaperAction, UserProfile,
                                      ChunkEmbeddingRecord)
 from typing import List
@@ -13,8 +13,9 @@ from backend.research.schemas import PaperCreate, PaperSummaryResponse, PaperSta
 from agents.research.summary_agent import SummaryAgent
 from agents.research.state import PaperAnalysisState, PaperSection, PageText, PaperChunk
 from agents.research.embedding import EmbeddingService, RetrievalService
-from agents.research.extract_pdf import load_pdf_pages
+from agents.research.extract_pdf import load_pdf_pages, PDFUnavailableError
 from agents.research.chunking import chunk_pages
+from backend.research.paper.content_service import PaperContentService
 
 
 
@@ -51,6 +52,7 @@ class PaperServices:
         self.repository = PaperRepository(session)
         self.authorrepository = PaperAuthorRepository(session)
         self.topicrepository = PaperTopicRepository(session)
+        self.content_service = PaperContentService(self.session_factory)
 
     def get_paper(self, id: int) -> Paper | None:
         return self.repository.get_by_id(id)
@@ -217,32 +219,32 @@ class PaperServices:
         with self.session_factory() as session:
             paper = session.get(Paper, paper_id)
 
-        if not paper:
-            raise HTTPException(status_code=404, detail=f"Paper with {paper_id} doesn't exist")
-        # Invalidate data when paper metadata or model is changed
-        signature_data = {
-            "pdf_url": paper.pdf_url,
-            "abstract": paper.abstract,
-            "model": os.getenv("NVIDIA_MODEL"),
-            "pipeline_version": 2
-        }
+            if not paper:
+                raise HTTPException(status_code=404, detail=f"Paper with {paper_id} doesn't exist")
+            # Invalidate data when paper metadata or model is changed
+            signature_data = {
+                "pdf_url": paper.pdf_url,
+                "abstract": paper.abstract,
+                "model": os.getenv("NVIDIA_MODEL"),
+                "pipeline_version": 2
+            }
 
-        signature = hashlib.sha256(json.dumps(signature_data, sort_keys=True).encode("utf-8")).hexdigest()
+            signature = hashlib.sha256(json.dumps(signature_data, sort_keys=True).encode("utf-8")).hexdigest()
 
-        statement = select(PaperAnalysis).where(PaperAnalysis.paper_id == paper_id)
+            statement = select(PaperAnalysis).where(PaperAnalysis.paper_id == paper_id)
 
-        cached: PaperAnalysis | None = session.exec(statement).first()
+            cached: PaperAnalysis | None = session.exec(statement).first()
 
-        valid = (cached is not None and cached.source_signature == signature)
+            valid = (cached is not None and cached.source_signature == signature)
 
-        return {
-            "title": paper.title,
-            "signature": signature,
-            "summary": cached.summary if valid else None,
-            "summary_source": cached.summary_source if valid else None,
-            "credibility": cached.credibility if valid else None,
-            "pdf_url": paper.pdf_url,
-        }
+            return {
+                "title": paper.title,
+                "signature": signature,
+                "summary": cached.summary if valid else None,
+                "summary_source": cached.summary_source if valid else None,
+                "credibility": cached.credibility if valid else None,
+                "pdf_url": paper.pdf_url,
+            }
 
     def _save_analysis(self, paper_id: int, signature: str, *, summary: str | None = None, credibility: dict | None = None, 
                        content_source: str | None = None) -> None:
@@ -279,87 +281,56 @@ class PaperServices:
             session.add(record)
             session.commit()
 
-    def _pdf_signature(self, pdf_url: str) -> str:
-        version = "pdf-extraction-v1"
-
-        content = f"{version}:{pdf_url}"
-
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+    
 
 
-    def _load_cached_sections(self, paper_id: int, pdf_url: str | None) -> list[PaperSection]:
-        if not pdf_url:
-            return []
 
-        with self.session_factory() as session:
-            cached = session.get(PaperExtractionCache, paper_id)
 
-            if cached is None:
-                return []
-            #Invalid Signature
-            if cached.source_signature != self._pdf_signature(pdf_url):
-                return []
-
-            return [PaperSection.model_validate(section) for section in cached.sections]
-
-    def _saved_cached_section(self, paper_id: int, pdf_url: str, sections: list[PaperSection]) -> None:
-        if not sections:
-            return
-
-        with self.session_factory() as session:
-
-            signature = self._pdf_signature(pdf_url)
-            cached = session.get(PaperExtractionCache, paper_id)
-
-            serialized_sections = [section.model_dump(mode="json") for section in sections]
-
-            if cached is None:
-                cached = PaperExtractionCache(paper_id=paper_id, source_signature=signature, sections=serialized_sections)
-            else:
-                cached.source_signature = signature
-                cached.sections = serialized_sections
-
-            cached.extracted_at = datetime.now(timezone.utc)
-
-            session.add(cached)
-            session.commit()
 
     """
     Optimized Graph Running for agent with caching prior
     """
-    async def _run_analysis_graph(self, paper_id: int, task: Literal["summary", "credibility"], pdf_url: str | None) -> PaperAnalysisState:
-        cached_sections = self._load_cached_sections(paper_id, pdf_url)
+    async def _run_analysis_graph(
+        self,
+        paper_id: int,
+        task: Literal["summary", "credibility"],
+        pdf_url: str | None,
+    ) -> PaperAnalysisState:
+        cached_sections = self.content_service.get_cached_sections(paper_id, pdf_url)
 
-        if cached_sections:
-            logger.warning(
-                "PDF extraction cache hit: paper %s",
-                paper_id,
-            )
-        else:
-            logger.warning(
-                "PDF extraction cache MISS: paper %s",
-                paper_id,
-            )
+        logger.info(
+            "Section cache %s: paper %s",
+            "HIT" if cached_sections else "MISS",
+            paper_id,
+        )
 
-        agent = SummaryAgent(session_factory=self.session_factory)
+        agent = SummaryAgent(
+            session_factory=self.session_factory,
+            load_pages=self.content_service.get_pdf_pages,
+        )
 
         result = await agent.graph.ainvoke({
             "paper_id": paper_id,
             "requested_tasks": [task],
             "sections": cached_sections,
-            "content_source": (
-                "pdf" if cached_sections else None
-            ),
+            "content_source": "pdf" if cached_sections else None,
             "extraction_ok": bool(cached_sections),
         })
 
         state = PaperAnalysisState.model_validate(result)
 
-        if (not cached_sections and pdf_url and state.content_source == "pdf" and state.extraction_ok and state.sections):
+        if (
+            not cached_sections
+            and pdf_url
+            and state.pdf_url == pdf_url
+            and state.content_source == "pdf"
+            and state.extraction_ok
+            and state.sections
+        ):
             try:
-                self._saved_cached_section(paper_id, pdf_url, state.sections)
+                self.content_service.save_sections(paper_id, pdf_url, state.sections)
             except Exception:
-                logger.exception(f"Failed to cache pdf sections for paper {paper_id}")
+                logger.exception("Failed to cache PDF sections for paper %s", paper_id)
 
         return state
     """
@@ -392,6 +363,7 @@ class PaperServices:
             raise HTTPException(status_code=502, detail="The analysis completed without a summary")
 
         return PaperSummaryResponse(paper_id=paper_id, title=state.title, summary=state.summary, content_source=state.content_source)
+
 
             
 
@@ -704,11 +676,22 @@ class PaperInteractionServices:
         )
 
 class IndexingService():
-    def __init__(self, session: Session, embedding_service: EmbeddingService,
-                load_pages: Callable[[str], Awaitable[List[PageText]]] = load_pdf_pages):
+    def __init__(
+        self,
+        session: Session,
+        embedding_service: EmbeddingService,
+        load_pages: Callable[[str], Awaitable[list[PageText]]] = load_pdf_pages,
+        content_service: PaperContentService | None = None,
+    ):
         self.session = session
         self.embedding_service = embedding_service
-        self.load_pages = load_pdf_pages
+        if content_service is None:
+            bind = session.get_bind()
+            content_service = PaperContentService(
+                session_factory=lambda: Session(bind),
+                load_pages=load_pages,
+            )
+        self.content_service = content_service
 
         self.paper_repository = PaperRepository(session)
         self.chunk_repository = PaperChunkRepository(session)
@@ -732,10 +715,10 @@ class IndexingService():
                 raise ValueError(f"Paper {paper_id} is not found")
 
             if not paper.pdf_url:
-                raise ValueError("Paper doesn't have a valid pdf url")
+                raise PDFUnavailableError("Paper doesn't have a valid pdf url")
 
             
-            pages = await self.load_pages(paper.pdf_url)
+            pages = await self.content_service.get_pdf_pages(paper_id, paper.pdf_url)
 
             if not pages or not any(p.text.strip() for p in pages):
                 raise ValueError("No extractable Paper Content")
@@ -956,3 +939,4 @@ class PaperRetrievalServices():
                 for value in embedding.vector
             )
         )
+

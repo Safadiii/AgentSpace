@@ -1,7 +1,9 @@
 from sqlmodel import select, Session, func
 from datetime import datetime
 
-from storage.research.models import Paper, PaperChunkRecord, PaperAuthor, PaperTopic, ResearchInterest, InterestType, UserProfile, RecommendationRun, RecommendationItem, PaperInteraction, PaperAction, ChunkEmbeddingRecord
+from storage.research.models import (Paper, PaperChunkRecord, PaperAuthor, PaperTopic, ResearchInterest, InterestType, UserProfile,
+                                    RecommendationRun, RecommendationItem, PaperInteraction, PaperAction, ChunkEmbeddingRecord,
+                                    PaperExtractionCache)
 from typing import List
 from sqlalchemy.orm import selectinload
 
@@ -362,3 +364,18 @@ class ChunkEmbeddingRepository:
         return [
             embeddings_by_id[chunk_id] for chunk_id in chunk_ids if chunk_id in embeddings_by_id
         ]
+
+class PaperExtractionCacheRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self, paper_id: int, *, for_update: bool = False) -> PaperExtractionCache | None:
+        return self.session.get(PaperExtractionCache, paper_id, with_for_update=for_update)
+
+    def lock_paper(self, paper_id: int) -> Paper | None:
+        statement = select(Paper).where(Paper.id == paper_id).with_for_update()
+        
+        return self.session.exec(statement).one_or_none()
+
+    def add(self, record: PaperExtractionCache) -> None:
+        self.session.add(record)

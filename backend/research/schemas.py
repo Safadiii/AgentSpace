@@ -187,13 +187,13 @@ class PaperQARequest(SQLModel):
 class PaperQAEvidence(SQLModel):
     source_id: str
     paper_id: int
-    chunk_index: int
+    chunk_index: int | None = None
     content: str
 
-    page_start: int
-    page_end: int
+    page_start: int | None = None
+    page_end: int | None = None
 
-    similarity: float
+    similarity: float | None = None
 
 class PaperQAResponse(SQLModel):
     paper_id: int
@@ -214,3 +214,4 @@ class PaperQAResponse(SQLModel):
     citation_warnings: list[str] = Field(
         default_factory=list
     )
+    content_source: Literal["pdf", "abstract"] | None = None

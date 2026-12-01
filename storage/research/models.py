@@ -286,13 +286,33 @@ class PaperAnalysis(SQLModel, table=True):
 
     summary_updated_at: datetime | None = None
     credibility_updated_at: datetime | None = None
-
+    
 class PaperExtractionCache(SQLModel, table=True):
     __tablename__ = "paper_extraction_cache"
-    paper_id: int = Field(primary_key=True, foreign_key="papers.id")
+
+    paper_id: int = Field(
+        primary_key=True,
+        foreign_key="papers.id",
+    )
+
     source_signature: str = Field(max_length=64)
-    sections: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
-    extracted_at: datetime = Field(default_factory=utc_now)
+
+    pages: list[dict[str, Any]] | None = Field(
+        default=None,
+        sa_column=Column(
+            JSON(none_as_null=True),
+            nullable=True,
+        ),
+    )
+
+    sections: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(JSON, nullable=False),
+    )
+
+    extracted_at: datetime = Field(
+        default_factory=utc_now
+    )
 
 class PaperChunkRecord(SQLModel, table=True):
     __tablename__: ClassVar[Any] = "paper_chunks"

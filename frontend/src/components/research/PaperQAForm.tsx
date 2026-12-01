@@ -3,9 +3,10 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
   type MouseEvent,
 } from 'react'
-import { ArrowUpRight, Copy, Sparkles, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Copy, Sparkles, X } from 'lucide-react'
 
 import { Button } from '../ui/button'
 import { DialogFooter } from '../ui/dialog'
@@ -17,6 +18,7 @@ import {
   evidencePages,
   linkCitations,
 } from '../../lib/evidence'
+import '../../css/paper-qa.css'
 
 type PaperQAFormProps = {
   paperId: number
@@ -24,6 +26,21 @@ type PaperQAFormProps = {
   pdfUrl?: string
   onClose: () => void
   onCopy: (text: string) => void
+}
+
+const MAX_LENGTH = 4000
+
+const SUGGESTIONS = [
+  'What are the main findings?',
+  'What method does the paper use?',
+  'What are its limitations?',
+  'What future work does it suggest?',
+]
+
+const STATUS_LABELS: Record<string, string> = {
+  source_matched: 'Sources matched',
+  insufficient_evidence: 'Insufficient evidence',
+  unverified: 'Not verified',
 }
 
 export default function PaperQAForm({
@@ -40,15 +57,14 @@ export default function PaperQAForm({
   const [activeSource, setActiveSource] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     return () => abortRef.current?.abort()
   }, [])
 
-  async function askQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    const prompt = question.trim()
+  async function submit(text: string) {
+    const prompt = text.trim()
     if (!prompt || loading) return
 
     abortRef.current?.abort()
@@ -85,12 +101,30 @@ export default function PaperQAForm({
     }
   }
 
-  const sourceIds =
-    result?.verified_sources.map(source => source.source_id) ?? []
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void submit(question)
+  }
 
-  const activeEvidence = result?.verified_sources.find(
-    source => source.source_id === activeSource,
-  )
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault()
+      void submit(question)
+    }
+  }
+
+  function pickSuggestion(text: string) {
+    setQuestion(text)
+    textareaRef.current?.focus()
+  }
+
+  const sources = result?.verified_sources ?? []
+  const sourceIds = sources.map(source => source.source_id)
+  const activeEvidence = sources.find(source => source.source_id === activeSource)
+
+  function toggleSource(sourceId: string) {
+    setActiveSource(current => (current === sourceId ? null : sourceId))
+  }
 
   function handleCitationClick(event: MouseEvent<HTMLElement>) {
     const anchor = (event.target as HTMLElement).closest('a')
@@ -102,163 +136,186 @@ export default function PaperQAForm({
 
     if (!sourceIds.includes(sourceId)) return
 
-    setActiveSource(current => (current === sourceId ? null : sourceId))
+    toggleSource(sourceId)
   }
 
+  const nearLimit = question.length > MAX_LENGTH * 0.9
+  const canSubmit = !loading && question.trim().length > 0
+  const showSuggestions = !loading && !result && question.trim().length === 0
+
   return (
-    <div className="research-action-form">
-      <div className="research-summary-head">
+    <div className="pqa">
+      <div className="pqa-paper">
         <span className="research-eyebrow">RESEARCH PAPER</span>
-        <strong>{title}</strong>
+        <strong title={title}>{title}</strong>
       </div>
 
-      <form className="research-qa-form" onSubmit={askQuestion}>
-        <div className="research-field">
-          <label htmlFor="ask-question">Your question</label>
+      <form onSubmit={handleSubmit}>
+        <div className="pqa-composer" data-disabled={loading}>
+          <label htmlFor="ask-question" className="aw-sr">
+            Your question
+          </label>
           <textarea
             id="ask-question"
-            className="research-dialog-textarea"
+            ref={textareaRef}
+            className="pqa-textarea"
             rows={3}
-            maxLength={4000}
+            maxLength={MAX_LENGTH}
             required
             disabled={loading}
             value={question}
             onChange={event => setQuestion(event.target.value)}
-            placeholder="What are the main findings of this paper?"
+            onKeyDown={handleKeyDown}
+            placeholder="Ask anything about this paper…"
           />
-        </div>
 
-        <div className="research-qa-submit">
-          <span className="research-feedback-hint">
-            Answers are based on retrieved paper evidence.
-          </span>
+          <div className="pqa-composer-bar">
+            <span className="pqa-hint">
+              <kbd>⌘ / Ctrl + Enter</kbd>
+              {question.length > 0 && (
+                <span className="pqa-count" data-near={nearLimit}>
+                  {question.length}/{MAX_LENGTH}
+                </span>
+              )}
+            </span>
 
-          <Button type="submit" disabled={loading || !question.trim()}>
-            <Sparkles size={15} />
-            {loading ? 'Thinking…' : 'Ask Athena'}
-          </Button>
+            <Button type="submit" size="sm" disabled={!canSubmit}>
+              {loading ? (
+                <Sparkles size={15} />
+              ) : (
+                <ArrowUp size={15} />
+              )}
+              {loading ? 'Thinking…' : 'Ask Athena'}
+            </Button>
+          </div>
         </div>
       </form>
 
+      {showSuggestions && (
+        <div className="pqa-suggestions" aria-label="Suggested questions">
+          {SUGGESTIONS.map(text => (
+            <button
+              key={text}
+              type="button"
+              className="pqa-chip"
+              onClick={() => pickSuggestion(text)}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading && (
-        <div className="research-summary-loading">
+        <div className="pqa-loading">
           <AgentWorking
             phases={QA_PHASES}
             label="Preparing an evidence-based answer"
           />
-
-          <div className="research-summary-skeletons" aria-hidden="true">
-            {[92, 100, 78, 60].map((width, index) => (
-              <span
-                key={index}
-                className="research-skeleton research-skeleton--line"
-                style={{ width: `${width}%` }}
-              />
-            ))}
-          </div>
         </div>
       )}
 
       {error && (
-        <div className="research-api-error" role="alert">
+        <div className="pqa-error" role="alert">
           {error}
         </div>
       )}
 
       {result && !loading && (
-        <section className="research-qa-result" aria-live="polite">
-          <div className="research-qa-answer-heading">
-            <Sparkles size={16} />
-            <span className="research-eyebrow">ATHENA · ANSWER</span>
-          </div>
+        <section className="pqa-result" aria-live="polite">
+          <p className="pqa-question">{result.question}</p>
 
-          <p className="research-qa-question">{result.question}</p>
+          <div className="pqa-answer">
+            <div className="pqa-answer-head">
+              <span className="pqa-answer-title">
+                <Sparkles size={15} />
+                <span className="research-eyebrow">ATHENA · ANSWER</span>
+              </span>
 
-          <div
-            className={
-              activeEvidence
-                ? 'research-summary-scroll research-summary-scroll--with-evidence'
-                : 'research-summary-scroll'
-            }
-            onClick={handleCitationClick}
-            onAuxClick={handleCitationClick}
-          >
-            <SummaryMarkdown text={linkCitations(result.answer, sourceIds)} />
-          </div>
+              <span
+                className="pqa-status"
+                data-status={result.citation_status}
+              >
+                {STATUS_LABELS[result.citation_status] ?? 'Not verified'}
+              </span>
+            </div>
 
-          <div className="research-qa-status">
-            {result.citation_status === 'source_matched' && (
-              <>
-                <span className="research-green-dot" />
-                Source references matched · {sourceIds.length} sources
-              </>
+            <div
+              className="pqa-answer-body"
+              onClick={handleCitationClick}
+              onAuxClick={handleCitationClick}
+            >
+              <SummaryMarkdown text={linkCitations(result.answer, sourceIds)} />
+            </div>
+
+            {sources.length > 0 && (
+              <div className="pqa-sources">
+                <span className="pqa-sources-label">SOURCES</span>
+                {sources.map(source => (
+                  <button
+                    key={source.source_id}
+                    type="button"
+                    className="pqa-source"
+                    aria-pressed={source.source_id === activeSource}
+                    onClick={() => toggleSource(source.source_id)}
+                  >
+                    {source.source_id}
+                  </button>
+                ))}
+              </div>
             )}
 
-            {result.citation_status === 'insufficient_evidence' && (
-              <span>Insufficient paper evidence</span>
-            )}
+            {activeEvidence && (
+              <aside
+                className="pqa-evidence"
+                aria-label={`Source ${activeEvidence.source_id}`}
+              >
+                <div className="pqa-evidence-head">
+                  <span className="research-eyebrow">
+                    SOURCE · {activeEvidence.source_id}
+                  </span>
 
-            {result.citation_status === 'unverified' && (
-              <span>Source verification unsuccessful</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Close source excerpt"
+                    onClick={() => setActiveSource(null)}
+                  >
+                    <X size={14} />
+                  </Button>
+                </div>
+
+                <span className="pqa-evidence-meta">
+                  {evidencePages(activeEvidence)}
+                  {evidencePages(activeEvidence) && ' · '}
+                  Chunk {activeEvidence.chunk_index}
+                </span>
+
+                <blockquote className="pqa-evidence-excerpt">
+                  {activeEvidence.content}
+                </blockquote>
+
+                {pdfUrl && activeEvidence.page_start != null && (
+                  <a
+                    className="pqa-evidence-link"
+                    href={`${pdfUrl.split('#')[0]}#page=${activeEvidence.page_start}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open PDF at p. {activeEvidence.page_start}
+                    <ArrowUpRight size={12} />
+                  </a>
+                )}
+              </aside>
             )}
           </div>
 
           {result.citation_warnings.length > 0 && (
-            <div className="research-feedback-hint">
-              {result.citation_warnings.join('; ')}
-            </div>
+            <p className="pqa-note">{result.citation_warnings.join('; ')}</p>
           )}
 
-          {activeEvidence && (
-            <aside
-              className="research-evidence"
-              aria-label={`Source ${activeEvidence.source_id}`}
-            >
-              <div className="research-evidence-head">
-                <span className="research-eyebrow">
-                  SOURCE · {activeEvidence.source_id}
-                </span>
-
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="research-evidence-close"
-                  aria-label="Close source excerpt"
-                  onClick={() => setActiveSource(null)}
-                >
-                  <X size={14} />
-                </Button>
-              </div>
-
-              <strong className="research-evidence-heading">
-                Retrieved paper excerpt
-              </strong>
-
-              <span className="research-evidence-meta">
-                {evidencePages(activeEvidence)} · Chunk{' '}
-                {activeEvidence.chunk_index}
-              </span>
-
-              <blockquote className="research-evidence-excerpt">
-                {activeEvidence.content}
-              </blockquote>
-
-              {pdfUrl && (
-                <a
-                  className="research-evidence-link"
-                  href={`${pdfUrl.split('#')[0]}#page=${activeEvidence.page_start}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open PDF at p. {activeEvidence.page_start}
-                  <ArrowUpRight size={12} />
-                </a>
-              )}
-            </aside>
-          )}
-
-          <p className="research-feedback-hint">
+          <p className="pqa-note">
             Source matching does not independently verify factual claims.
           </p>
         </section>
